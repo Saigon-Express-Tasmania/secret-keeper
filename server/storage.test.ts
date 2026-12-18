@@ -204,6 +204,25 @@ describe("R2 store (S3 API)", () => {
     expect(await store.head("k")).toEqual({ etag: '"e"', size: 5, meta: { ck: "3" } })
   })
 
+  it("reads uncompressed and returns strong ETags usable for If-Match", async () => {
+    const calls: Request[] = []
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo) => {
+        const request = input as Request
+        calls.push(request)
+        // Cloudflare weakens the ETag of a gzip-compressed response.
+        const headers = { etag: 'W/"abc"', "content-length": "2" }
+        return new Response(request.method === "HEAD" ? null : "{}", { status: 200, headers })
+      })
+    )
+    expect((await store.head("meta/v.json"))?.etag).toBe('"abc"')
+    expect((await store.get("meta/v.json"))?.etag).toBe('"abc"')
+    expect((await store.put("meta/v.json", bytes("{}"), { ifMatch: '"abc"' })).etag).toBe('"abc"')
+    expect(calls[0]!.headers.get("accept-encoding")).toBe("identity")
+    expect(calls[1]!.headers.get("accept-encoding")).toBe("identity")
+  })
+
   it("returns null for missing objects", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })))
     expect(await store.head("missing")).toBeNull()

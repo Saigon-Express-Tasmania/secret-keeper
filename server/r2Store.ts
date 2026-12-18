@@ -77,6 +77,18 @@ function readMeta(headers: Headers): ObjectMeta {
   return meta
 }
 
+/**
+ * Reads are requested uncompressed: Cloudflare gzips compressible types such
+ * as application/json and then weakens the ETag (W/"…"), which If-Match never
+ * matches, so every compare-and-swap on that object would fail.
+ */
+const READ_HEADERS = { "accept-encoding": "identity" }
+
+/** The strong form of a response ETag, in case one still arrives weakened. */
+function strongEtag(headers: Headers): string {
+  return (headers.get("etag") ?? "").replace(/^W\//, "")
+}
+
 async function failure(operation: string, response: Response): Promise<Error> {
   const body = await response.text().catch(() => "")
   // Keep provider error text out of client responses; log-friendly only.
@@ -95,23 +107,23 @@ export function createR2Store(config: R2Config): ObjectStore {
 
   return {
     async head(key): Promise<ObjectHead | null> {
-      const response = await client.fetch(objectUrl(key), { method: "HEAD" })
+      const response = await client.fetch(objectUrl(key), { method: "HEAD", headers: READ_HEADERS })
       if (response.status === 404) return null
       if (!response.ok) throw await failure("head", response)
       return {
-        etag: response.headers.get("etag") ?? "",
+        etag: strongEtag(response.headers),
         size: Number(response.headers.get("content-length") ?? 0),
         meta: readMeta(response.headers),
       }
     },
 
     async get(key): Promise<StoredObject | null> {
-      const response = await client.fetch(objectUrl(key), { method: "GET" })
+      const response = await client.fetch(objectUrl(key), { method: "GET", headers: READ_HEADERS })
       if (response.status === 404) return null
       if (!response.ok) throw await failure("get", response)
       const body = new Uint8Array(await response.arrayBuffer())
       return {
-        etag: response.headers.get("etag") ?? "",
+        etag: strongEtag(response.headers),
         size: body.byteLength,
         meta: readMeta(response.headers),
         body,
@@ -140,7 +152,7 @@ export function createR2Store(config: R2Config): ObjectStore {
         throw new PreconditionFailedError(key)
       }
       if (!response.ok) throw await failure("put", response)
-      return { etag: response.headers.get("etag") ?? "" }
+      return { etag: strongEtag(response.headers) }
     },
 
     async copy(sourceKey, destinationKey) {
